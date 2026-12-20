@@ -46,7 +46,10 @@ def cli(*args, expected=0):
     cp = subprocess.run(
         ["gpusched", *map(str, args), "--json"], capture_output=True, text=True, timeout=10
     )
-    assert cp.returncode == expected, cp
+    if cp.returncode != expected:
+        for log in Path(os.environ["GPUSCHED_HOME"]).glob("attempts/*/runner.log"):
+            print(log.read_text()[-2000:])
+        pytest.fail(f"{cp.args}: exit {cp.returncode}, {cp.stdout}, {cp.stderr}")
     return json.loads(cp.stdout)
 
 

@@ -20,6 +20,9 @@ def terminate(proc: subprocess.Popen):
     with suppress(ProcessLookupError):
         os.killpg(proc.pid, signal.SIGTERM)
         time.sleep(0.2)
+        # Reap an exited leader before signalling remaining children. On macOS
+        # signalling a group containing only a zombie can return EPERM.
+        proc.poll()
         os.killpg(proc.pid, signal.SIGKILL)
     proc.wait()
 
