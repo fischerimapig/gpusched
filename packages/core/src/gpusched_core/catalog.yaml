@@ -1,0 +1,15 @@
+# Synthetic data for the local simulator only. Rates are micro-units/hour.
+# name, stage, GPU, usable MiB, speed relative to T4, USD, CU
+offerings:
+  - [colab-t4, 0, T4, 15000, 1, 0, 1000000]
+  - [colab-l4, 0, L4, 22500, 2, 0, 2400000]
+  - [colab-a100, 0, A100, 39000, 4, 0, 6000000]
+  - [gcp-spot-l4, 1, L4, 22500, 2, 500000, 0]
+  - [gcp-spot-a100, 1, A100, 39000, 4, 900000, 0]
+  - [gcp-flex-a100, 2, A100, 39000, 4, 1400000, 0]
+  - [gcp-standard-a100, 3, A100, 39000, 4, 3000000, 0]
+# Absolute unlock offsets (seconds) from submission. null disables a stage.
+profiles:
+  colab_only: [0, null, null, null]
+  economy: [0, 14400, 21600, null]
+  urgent: [0, 30, null, 60]
