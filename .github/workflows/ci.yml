@@ -1,0 +1,34 @@
+name: Local scheduler
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.9"
+      - run: uv sync --locked --all-packages
+      - run: uv run --locked ruff check
+      - run: uv run --locked ruff format --check
+      - run: uv run --locked pytest -q
+      - run: uv build --all-packages --wheel
+      - name: Smoke test the standalone client
+        run: |
+          uv venv /tmp/client-only
+          uv pip install --python /tmp/client-only/bin/python --no-index --find-links dist gpusched-client
+          /tmp/client-only/bin/gpusched --help
+          /tmp/client-only/bin/python -c "import importlib.util as u; assert not u.find_spec('gpusched_core')"
