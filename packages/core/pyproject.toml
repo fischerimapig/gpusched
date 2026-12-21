@@ -1,0 +1,12 @@
+[project]
+name = "gpusched-core"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ['gpusched-protocol==0.1.0', 'pyyaml>=6.0.2,<7']
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[project.scripts]
+gpuschedd = "gpusched_core.__main__:main"

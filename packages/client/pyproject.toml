@@ -1,0 +1,12 @@
+[project]
+name = "gpusched-client"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ['gpusched-protocol==0.1.0']
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[project.scripts]
+gpusched = "gpusched_client.__main__:main"
