@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -218,3 +220,83 @@ def test_expiry_between_save_and_send(tmp_path, monkeypatch):
     monkeypatch.setattr(lab, "save", expire)
     assert execute(tmp_path, "create") == "denied"
     assert not calls(tmp_path, "new")
+
+
+def run_process(root, action, *extra):
+    args = [
+        sys.executable,
+        "-m",
+        "tools.colab_lifecycle",
+        action,
+        "--lab",
+        str(root),
+        "--scope",
+        "sandbox-a",
+    ]
+    if action == "create":
+        args.extend(
+            [
+                "--allow-mock",
+                "--cu",
+                "1",
+                "--deadline",
+                str(int(time.time()) + 120),
+                "--reserve",
+                "20",
+            ]
+        )
+    result = subprocess.run(
+        [*args, *extra], capture_output=True, text=True, timeout=10, check=False
+    )
+    assert result.returncode in (0, 1) and not result.stderr
+    return result.stdout.strip()
+
+
+def test_disappeared_endpoint_cannot_be_stopped_after_restart(tmp_path):
+    assert run_process(tmp_path, "create") == "acknowledged"
+    assert run_process(tmp_path, "reconcile") == "matched"
+    server = tmp_path / "mock-server.json"
+    initial = server.read_text()
+    server.write_text('["manual"]')
+    assert run_process(tmp_path, "reconcile") == "manual_review"
+    assert record(tmp_path)["identity_conflict"]
+    server.write_text(initial)
+    assert run_process(tmp_path, "stop") == "manual_review"
+    assert record(tmp_path)["stop"] == "not_sent"
+    assert not calls(tmp_path, "stop")
+
+
+def test_first_visibility_delay_is_not_disappearance(tmp_path):
+    execute(tmp_path, "create")
+    server = tmp_path / "mock-server.json"
+    initial = server.read_text()
+    server.write_text('["manual"]')
+    assert execute(tmp_path, "reconcile") == "manual_review"
+    server.write_text(initial)
+    assert execute(tmp_path, "reconcile") == "matched"
+    for fault in ("empty", "auth", "unknown"):
+        assert execute(tmp_path, "reconcile", fault) == "manual_review"
+    assert execute(tmp_path, "reconcile") == "matched"
+
+
+@pytest.mark.parametrize("extra", [[], ["unrelated"]])
+def test_unverified_history_survives_restart(tmp_path, extra):
+    assert run_process(tmp_path, "create", "--fault", "lost-before-save") == "unknown"
+    assert run_process(tmp_path, "reconcile", "--fault", "empty") == "manual_review"
+    server = tmp_path / "mock-server.json"
+    manual, created = json.loads(server.read_text())
+    server.write_text(json.dumps([manual, created, *extra]))
+    assert run_process(tmp_path, "stop") == "manual_review"
+    observed = record(tmp_path)["observations"][-1]
+    assert observed["at"] >= record(tmp_path)["started"]
+    assert observed["unverified_endpoints"] == sorted([created, *extra])
+    assert observed["candidate"] is None
+    server.write_text(json.dumps([manual]))
+    assert run_process(tmp_path, "reconcile") == "manual_review"
+    op = record(tmp_path)
+    first, preserved, last = op["observations"]
+    assert first["unverified_endpoints"] is None
+    assert preserved == observed and last["unverified_endpoints"] == []
+    assert op["endpoint"] is None and op["stop"] == "not_sent"
+    assert run_process(tmp_path, "create") == "blocked"
+    assert len(calls(tmp_path, "new")) == 1 and not calls(tmp_path, "stop")

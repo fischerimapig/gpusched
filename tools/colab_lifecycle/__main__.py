@@ -137,6 +137,24 @@ def create(root, cli, options):
     return record["creation"]
 
 
+def lost_continuity(record):
+    # Replay persisted observations, including those from earlier probe versions.
+    seen = False
+    for observation in record["observations"]:
+        if observation["stop"] != "not_sent":
+            break
+        if (
+            observation["listing"] != "reported_nonempty"
+            or observation["candidate"] != record["endpoint"]
+        ):
+            continue
+        if observation["matches"] == 1:
+            seen = True
+        elif seen and observation["matches"] == 0:
+            return True
+    return False
+
+
 def recover(root, cli, record, request_stop):
     name, endpoint = record["name"], record["endpoint"]
     config = root / record["id"] / "sessions.json"
@@ -154,17 +172,27 @@ def recover(root, cli, record, request_stop):
         else None,
     )
     matching = [row for row in rows if endpoint in row or name in row]
+    # Only for operator investigation. Never promote a list difference to ownership.
+    unverified = None
+    if endpoint is None and status == "reported_nonempty":
+        before = {ep for _, ep in record["before"]}
+        unverified = sorted({ep for _, ep in rows} - before)
     record["observations"].append(
         dict(
             at=record["observed"],
             listing=status,
             candidate=witness,
             matches=record["candidate_matches"],
+            unverified_endpoints=unverified,
             stop=record["stop"],
         )
     )
     # A later clean display cannot resolve an earlier identity conflict.
-    if endpoint and (witness != endpoint or (matching and matching != [("?", endpoint)])):
+    if endpoint and (
+        witness != endpoint
+        or (matching and matching != [("?", endpoint)])
+        or lost_continuity(record)
+    ):
         record["identity_conflict"] = True
     owned = (
         record["creation"] == "acknowledged"
