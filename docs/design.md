@@ -6,6 +6,8 @@
 - 障害時の動作は [状態遷移](design/08_state_machines.md)、[復旧シーケンス](design/09_execution_sequences.md)、[調査手順](design/10_journal.md) で確認できます。
 - [Colab CLI の読み取り検証（Issue #2）](https://github.com/fischerimapig/gpusched/issues/2) は [外部操作の契約](design/03_abstractions.md) と [公開情報の扱い](design/12_security.md) が対象です。
 
+[Colab CLI 0.8.1 の検証結果と再現手順](colab_probe.md)
+
 ## 実行単位と依存方向
 
 初版は単一ユーザー、単一ホスト、単一書き込みデーモン、1実行枠を対象とする。Client と Runner が内部パッケージのうち Protocol だけに依存する構成を守る。実行環境は信頼するユーザーのローカル Python であり、セキュリティ上の隔離は提供しない。
