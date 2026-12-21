@@ -4,6 +4,8 @@ Colab、GCP、将来の RunPod を対象にした、エージェント向けの 
 
 **現在の版はローカルシミュレータです。** GPU の調達、速度、USD・CU の消費は模擬値です。スケジューラはクラウドに接続しません。投入した Python は実際にデーモンと同じユーザー権限で動き、ローカルファイルやネットワークにアクセスできます。信頼できるスクリプトだけを実行してください。
 
+[設計の要約](docs/design.md) · [詳細設計と設計判断の一覧](docs/design/00_overview.md) · [検証済みの範囲](docs/design/11_testing_strategy.md)
+
 ## 最初のジョブ
 
 Linux または macOS、Python 3.12、SQLite 3.37 以上、[uv](https://docs.astral.sh/uv/) を使います。リポジトリ直下で次のコマンドを実行します。
@@ -96,4 +98,4 @@ uv run pytest -q
 uv build --all-packages --wheel
 ```
 
-[設計 v0.6 とテスト方針](docs/design.md) にトランザクション境界、復旧時の動作、実プロバイダを追加する前の確認事項を記載しています。
+実装を変更する際は、[安全条件](docs/design/01_requirements.md) と [状態遷移](docs/design/08_state_machines.md) を参照してください。実プロバイダの検証計画は [外部操作の契約](docs/design/03_abstractions.md) にまとめています。
