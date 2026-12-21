@@ -4,9 +4,12 @@ import argparse
 import json
 import re
 import subprocess
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 SUPPORTED = "0.8.1"
 EMPTY = "[colab] No active sessions found on server."
@@ -51,10 +54,15 @@ def usage(lines: list[str]) -> Observation:
 
 def classify(command: str, result: subprocess.CompletedProcess) -> Observation:
     out, err = result.stdout, result.stderr
+    lines = out.splitlines()
+    diagnostics = out
+    if command == "sessions":
+        # Local names and endpoints can contain authentication keywords.
+        diagnostics = "\n".join(line for line in lines if not SESSION.fullmatch(line))
     if re.search(
         r"to authorize colab-cli|enter the authorization code|unauthenticated|"
         r"not authenticated|invalid_grant|HTTP 401|authentication failed",
-        err + "\n" + out,
+        err + "\n" + diagnostics,
         re.I,
     ):
         return Observation("unauthenticated")
@@ -69,7 +77,6 @@ def classify(command: str, result: subprocess.CompletedProcess) -> Observation:
             )
         ):
             return Observation("unexpected_stderr")
-    lines = out.splitlines()
     if command == "version":
         if match := re.fullmatch(r"Version: ([0-9]+\.[0-9]+\.[0-9]+)\n?", out):
             version = match[1]
@@ -88,14 +95,21 @@ def observe(command: str) -> Observation:
     if command not in ("version", "usage", "sessions"):
         raise ValueError("Unsupported command")
     try:
-        result = subprocess.run(
-            ["colab", command],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            timeout=20,
-            check=False,
-        )
+        with ExitStack() as stack:
+            args = ["colab"]
+            if command == "sessions":
+                # CLI sync can prune or rewrite the user's local records.
+                directory = stack.enter_context(TemporaryDirectory())
+                args.extend(["--config", str(Path(directory) / "sessions.json")])
+            args.append(command)
+            result = subprocess.run(
+                args,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
     except subprocess.TimeoutExpired:
         return Observation("timeout")
     except (OSError, UnicodeError):

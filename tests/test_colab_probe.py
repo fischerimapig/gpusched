@@ -1,6 +1,7 @@
 import subprocess
 import sys
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +12,7 @@ BALANCE = "Current balance: 401.75 compute units"
 RATE = "Usage rate: 3.50/hr"
 USAGE = f"{BALANCE}\n{RATE}\nActive assignments: 1"
 ROW = "[demo] fake-endpoint | Hardware: T4 | Shape: Standard | Variant: GPU"
+BANNER = "[colab] A new version of Colab CLI is available: 0.8.2 (current: 0.8.1)\n"
 EMPTY = "[colab] No active sessions found on server."
 
 
@@ -34,6 +36,10 @@ def test_values():
 @pytest.mark.parametrize(
     ("command", "result", "status"),
     [
+        ("sessions", response(ROW.replace("demo", "unauthenticated")), "reported_nonempty"),
+        ("sessions", response(ROW + "\nEnter the authorization code: "), "unauthenticated"),
+        ("sessions", response(BANNER + EMPTY), "unknown_format"),
+        ("usage", response(BANNER + USAGE), "unknown_format"),
         ("sessions", response(EMPTY), "reported_empty"),
         (
             "sessions",
@@ -74,7 +80,12 @@ def test_only_requested_read(command, result, status, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["probe", command])
     with patch.object(subprocess, "run", side_effect=[response("Version: 0.8.1"), result]) as run:
         assert probe.main() == (0 if status in ("ok", "reported_nonempty") else 1)
-    assert [c.args[0] for c in run.call_args_list] == [["colab", "version"], ["colab", command]]
+    version, read = run.call_args_list
+    assert version.args[0] == ["colab", "version"]
+    if command == "sessions":
+        assert read.args[0] == ["colab", "--config", read.args[0][2], "sessions"]
+    else:
+        assert read.args[0] == ["colab", "usage"]
     for call in run.call_args_list:
         assert call.kwargs["stdin"] == subprocess.DEVNULL
         assert call.kwargs["timeout"] == 20
@@ -88,3 +99,25 @@ def test_version_gate(monkeypatch):
     with patch.object(subprocess, "run", return_value=response("Version: 9.9.9")) as run:
         assert probe.main() == 1
         assert run.call_count == 1
+
+
+@pytest.mark.parametrize("status", ["reported_nonempty", "timeout"])
+def test_sessions_isolate_state(tmp_path, monkeypatch, status):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    default = tmp_path / ".config" / "colab-cli" / "sessions.json"
+    default.parent.mkdir(parents=True)
+    default.write_text('{"demo": "existing"}')
+
+    def sync(args, **kwargs):
+        config = Path(args[2]) if "--config" in args else default
+        config.write_text("{}")
+        if status == "timeout":
+            raise subprocess.TimeoutExpired(args, 20)
+        return response(ROW.replace("demo", "?"))
+
+    with patch.object(subprocess, "run", side_effect=sync) as run:
+        assert probe.observe("sessions").status == status
+    assert default.read_text() == '{"demo": "existing"}'
+    config = Path(run.call_args.args[0][2])
+    assert config.name == "sessions.json"
+    assert not config.parent.exists()
