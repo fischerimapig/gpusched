@@ -8,11 +8,12 @@ from subprocess import TimeoutExpired
 
 import pytest
 
-from tools.colab_lifecycle import __main__ as lab
+from tools.colab_lifecycle import lifecycle as lab
+from tools.colab_lifecycle.__main__ import parse
 
 
 def execute(root, action, fault=None, scope="sandbox-a", **changes):
-    options = lab.parse([action, "--lab", str(root), "--scope", scope])
+    options = parse([action, "--lab", str(root), "--scope", scope])
     if action == "create":
         vars(options).update(allow_mock=True, cu=1, deadline=int(time.time()) + 120, reserve=20)
     vars(options).update(fault=fault, **changes)

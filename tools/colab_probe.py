@@ -52,6 +52,19 @@ def usage(lines: list[str]) -> Observation:
     )
 
 
+def known_diagnostics(err: str) -> bool:
+    # sessions may swallow SystemExit and still print the empty message.
+    for line in err.splitlines():
+        if not line.startswith(
+            (
+                "Warning: Could not read the OAuth token from the OS keyring (",
+                "Warning: Could not save the OAuth token to the OS keyring (",
+            )
+        ):
+            return False
+    return True
+
+
 def classify(command: str, result: subprocess.CompletedProcess) -> Observation:
     out, err = result.stdout, result.stderr
     lines = out.splitlines()
@@ -68,15 +81,8 @@ def classify(command: str, result: subprocess.CompletedProcess) -> Observation:
         return Observation("unauthenticated")
     if result.returncode:
         return Observation("failed")
-    # sessions may swallow SystemExit and still print the empty message.
-    for line in err.splitlines():
-        if not line.startswith(
-            (
-                "Warning: Could not read the OAuth token from the OS keyring (",
-                "Warning: Could not save the OAuth token to the OS keyring (",
-            )
-        ):
-            return Observation("unexpected_stderr")
+    if not known_diagnostics(err):
+        return Observation("unexpected_stderr")
     if command == "version":
         if match := re.fullmatch(r"Version: ([0-9]+\.[0-9]+\.[0-9]+)\n?", out):
             version = match[1]
