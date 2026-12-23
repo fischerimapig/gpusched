@@ -41,7 +41,7 @@ def trial(tmp_path, monkeypatch):
         panel_endpoints=["manual"],
     )
     trial = SimpleNamespace(
-        fake=fake, calls=calls, data=data, who=ACCOUNT, version="0.8.1", hook=None
+        fake=fake, calls=calls, data=data, who=ACCOUNT, version="0.8.1", hook=None, assignments=1
     )
     path = tmp_path / "approval.json"
     trial.path = path
@@ -78,7 +78,7 @@ def trial(tmp_path, monkeypatch):
         elif cmd == "whoami":
             out = f"Auth provider: oauth2\nEmail:         {trial.who}\nAudience: fake"
         elif cmd == "usage":
-            out = "Current balance: 20.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0"
+            out = f"Current balance: 20.00 compute units\nUsage rate: 0.00/hr\nActive assignments: {trial.assignments}"
         else:
             if cmd == "new":
                 assert record()["creation"] == "dispatched"
@@ -146,12 +146,13 @@ def test_recheck_immediately_before_dispatch(trial, change):
                 setattr(trial, change, "unavailable")
 
     trial.hook = change_after_preflight
-    assert trial.call() == "unknown"
+    assert trial.call() == "rejected_before_send"
     assert "new" not in trial.calls
 
 
 def test_empty_needs_independent_confirmation(trial):
     trial.fake.server.write_text("[]")
+    trial.assignments = 0
     assert trial.call() == "preflight_failed"
     trial.data["panel_endpoints"] = []
     trial.write()
@@ -179,6 +180,8 @@ def test_two_directories_and_concurrent_approvals(trial, tmp_path, monkeypatch):
 def test_no_retry_or_unowned_stop(trial, fault):
     trial.fake.fault = fault
     assert trial.call() == "unknown"
+    trial.data["checked_at"] = time.time()
+    trial.write()
     assert trial.call() == "blocked"
     trial.approve("reconcile")
     trial.fake.fault = "empty"
@@ -268,8 +271,17 @@ def test_account_change_blocks_stop(trial):
             trial.who = "another@example.invalid"
 
     trial.hook = switch
+    assert trial.call("stop") == "rejected_before_send"
+    assert trial.record()["stop"] == "rejected_before_send"
+    trial.who = ACCOUNT
+    trial.hook = None
     assert trial.call("stop") == "manual_review"
     assert "stop" not in trial.calls
+    trial.approve("stop")
+    assert trial.call("stop") == "manual_review"
+    assert trial.record()["stop"] == "acknowledged"
+    assert trial.record()["rejections"][-1]["field"] == "stop"
+    assert trial.calls.count("stop") == 1
 
 
 def test_local_config_conflict(trial):
@@ -296,7 +308,7 @@ def test_stop_reserve_consumed_during_preflight(trial, monkeypatch):
             monkeypatch.setattr(live.time, "time", lambda: later)
 
     trial.hook = elapsed
-    assert trial.call() == "unknown"
+    assert trial.call() == "rejected_before_send"
     assert "new" not in trial.calls
 
 
@@ -311,6 +323,118 @@ def test_no_email_cannot_authorize_empty_baseline(trial):
     trial.data["panel_endpoints"] = []
     trial.write()
     trial.fake.server.write_text("[]")
+    trial.assignments = 0
     trial.who = "<unavailable: token has no userinfo.email scope>"
     assert trial.call() == "denied"
     assert "new" not in trial.calls
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("Hardware: T4", "Hardware: L4"),
+        ("Shape: Standard", "Shape: High-RAM"),
+        ("Variant: GPU", "Variant: DEFAULT"),
+        (
+            "Hardware: T4 | Shape: Standard | Variant: GPU",
+            "Hardware: CPU | Shape: Standard | Variant: DEFAULT",
+        ),
+    ],
+)
+def test_target_configuration_conflict_persists(trial, monkeypatch, old, new):
+    assert trial.call() == "acknowledged"
+    endpoint = trial.record()["endpoint"]
+    simulate = subprocess.run
+
+    def changed(args, **kwargs):
+        result = simulate(args, **kwargs)
+        if args[3] == "sessions":
+            result.stdout = "".join(
+                line.replace(old, new) if endpoint in line else line
+                for line in result.stdout.splitlines(True)
+            )
+        return result
+
+    trial.approve("reconcile")
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", changed)
+        assert trial.call("reconcile") == "manual_review"
+    assert trial.record()["identity_conflict"]
+    trial.approve("stop")
+    assert trial.call("stop") == "manual_review"
+    assert "stop" not in trial.calls
+
+
+def test_other_session_hardware_is_irrelevant(trial, monkeypatch):
+    simulate = subprocess.run
+
+    def changed(args, **kwargs):
+        result = simulate(args, **kwargs)
+        if args[3] == "sessions":
+            result.stdout = result.stdout.replace("manual | Hardware: T4", "manual | Hardware: L4")
+        return result
+
+    monkeypatch.setattr(subprocess, "run", changed)
+    assert trial.call() == "acknowledged"
+    trial.approve("stop")
+    trial.call("stop")
+    assert trial.calls.count("stop") == 1
+    assert json.loads(trial.fake.server.read_text()) == ["manual"]
+
+
+def test_shape_mismatch_in_private_config(trial):
+    assert trial.call() == "acknowledged"
+    config = live.ledger(ACCOUNT) / trial.record()["id"] / "sessions.json"
+    original = config.read_text()
+    config.write_text(original.replace("STANDARD", "HIGH_RAM"))
+    trial.approve("stop")
+    trial.call("stop")
+    config.write_text(original)
+    trial.call("stop")
+    assert trial.record()["identity_conflict"]
+    assert "stop" not in trial.calls
+
+
+def test_fresh_approval_after_rejected_creation(trial):
+    def change(cmd):
+        if cmd == "sessions":
+            trial.who = "changed@example.invalid"
+
+    trial.hook = change
+    assert trial.call() == "rejected_before_send"
+    previous = trial.record()["id"]
+    trial.hook = None
+    trial.who = ACCOUNT
+    assert trial.call() == "blocked"
+    assert "new" not in trial.calls
+    trial.data["checked_at"] = time.time()
+    trial.write()
+    assert trial.call() == "acknowledged"
+    assert trial.record()["rejections"][0]["operation"] == previous
+    assert trial.record()["id"] != previous
+    assert trial.call() == "blocked"
+    assert trial.calls.count("new") == 1
+
+
+@pytest.mark.parametrize("panel,count", [([], 1), (["manual"], 0), (["manual"], 2)])
+def test_assignment_count_conflict(trial, panel, count):
+    trial.fake.server.write_text(json.dumps(panel))
+    trial.data["panel_endpoints"] = panel
+    trial.assignments = count
+    trial.write()
+    assert trial.call() == "preflight_failed"
+    assert "new" not in trial.calls
+
+
+def test_lost_stop_cannot_be_reapproved_when_endpoint_returns(trial):
+    assert trial.call() == "acknowledged"
+    initial = trial.fake.server.read_text()
+    trial.approve("stop")
+    trial.fake.fault = "lost-stop"
+    assert trial.call("stop") == "manual_review"
+    trial.fake.fault = None
+    trial.fake.server.write_text(initial)
+    trial.approve("stop")
+    assert trial.call("stop") == "manual_review"
+    assert trial.record()["stop"] == "unknown"
+    assert trial.calls.count("stop") == 1

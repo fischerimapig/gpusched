@@ -23,7 +23,7 @@ def response(out, err="", code=0):
 def test_values():
     observed = probe.classify("usage", response(USAGE))
     assert observed == probe.Observation(
-        "ok", balance_cu=Decimal("401.75"), rate_cu_per_hour=Decimal("3.50")
+        "ok", balance_cu=Decimal("401.75"), rate_cu_per_hour=Decimal("3.50"), assignments=1
     )
     assert probe.classify(
         "usage", response("Current balance: 0.00 compute units")

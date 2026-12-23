@@ -15,7 +15,7 @@ from pathlib import Path
 
 from tools.colab_probe import SUPPORTED, classify, known_diagnostics
 
-from .lifecycle import isolated, transact
+from .lifecycle import RejectedBeforeSend, isolated, transact
 
 # Only the standard T4 configuration is in scope for the first trial.
 GPU = "T4"
@@ -45,6 +45,7 @@ class Approval:
     data: dict
     scope: str
     gpu: str = GPU
+    assignments: int = field(init=False)
     usage_at: float = field(init=False)
     deadline: float = field(init=False)
     reserve: float = field(init=False)
@@ -104,7 +105,8 @@ class Approval:
             and all(isinstance(x, str) and x for x in panel)
             and len(set(panel)) == len(panel)
             and status == ("reported_nonempty" if panel else "reported_empty")
-            and sorted(panel) == sorted(ep for _, ep in rows)
+            and self.assignments == len(rows)
+            and sorted(panel) == sorted(row.endpoint for row in rows)
         )
 
     def preflight(self, cli, root):
@@ -113,6 +115,7 @@ class Approval:
         usage = classify("usage", isolated(cli, root, "usage"))
         if usage.status != "ok" or usage.balance_cu < self.data["cu"]:
             return False
+        self.assignments = usage.assignments
         self.usage_at = time.time()
         self.deadline = min(self.data["deadline"], self.usage_at + self.data["seconds"])
         self.reserve = self.data["reserve"]
@@ -122,6 +125,7 @@ class Approval:
     def evidence(self):
         return dict(
             usage_at=self.usage_at,
+            assignments=self.assignments,
             checked_at=self.data["checked_at"],
             rate=self.data["rate"],
             seconds=self.data["seconds"],
@@ -162,8 +166,20 @@ class LiveCLI:
         timeout = 20
         a = self.approval
         if command in ("new", "stop"):
-            if not self.check_identity() or not a.unchanged():
-                raise PermissionError
+            # Only this read-only phase can prove the mutation was never launched.
+            try:
+                allowed = self.check_identity() and a.unchanged()
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                OverflowError,
+                subprocess.TimeoutExpired,
+            ) as exc:
+                raise RejectedBeforeSend from exc
+            if not allowed:
+                raise RejectedBeforeSend
             if command == "new":
                 if (
                     a.action != "create"
@@ -171,12 +187,12 @@ class LiveCLI:
                     or not re.fullmatch(r"probe-[a-f0-9]{32}", args[5])
                     or args[4:] != ["--session", args[5], "--gpu", GPU]
                 ):
-                    raise PermissionError
+                    raise RejectedBeforeSend
                 timeout = min(timeout, a.deadline - a.reserve - time.time())
                 if timeout <= 0:
-                    raise PermissionError
+                    raise RejectedBeforeSend
             elif a.action != "stop" or args[4:] != ["--session", a.data["panel_endpoint"]]:
-                raise PermissionError
+                raise RejectedBeforeSend
         elif command not in ("version", "whoami", "usage", "sessions"):
             raise PermissionError
         result = subprocess.run(

@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 SUPPORTED = "0.8.1"
 EMPTY = "[colab] No active sessions found on server."
 SESSION = re.compile(
-    r"\[[^\]\r\n]+\] [^\s|]+ \| Hardware: [\w-]+ \| Shape: (Standard|High-RAM)"
+    r"\[([^\]\r\n]+)\] ([^\s|]+) \| Hardware: ([\w-]+) \| Shape: (Standard|High-RAM)"
     r" \| Variant: (DEFAULT|GPU|TPU)"
 )
 FIELDS = {
@@ -30,6 +30,7 @@ class Observation:
     version: str | None = None
     balance_cu: Decimal | None = None
     rate_cu_per_hour: Decimal | None = None
+    assignments: int | None = None
 
 
 def usage(lines: list[str]) -> Observation:
@@ -49,6 +50,7 @@ def usage(lines: list[str]) -> Observation:
         "ok" if len(values) == len(FIELDS) else "partial",
         balance_cu=values.get("balance_cu"),
         rate_cu_per_hour=values.get("rate_cu_per_hour"),
+        assignments=int(values["assignments"]) if "assignments" in values else None,
     )
 
 

@@ -10,8 +10,9 @@ import uuid
 from pathlib import Path
 from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 
-from tools.colab_probe import classify
+from tools.colab_probe import SESSION, classify
 
 from .mock import MockCLI
 
@@ -40,14 +41,34 @@ def isolated(cli, root, *args):
         return invoke(cli, Path(folder) / "sessions.json", *args)
 
 
+class Session(NamedTuple):
+    name: str
+    endpoint: str
+    hardware: str
+    shape: str
+    variant: str
+
+
+class RejectedBeforeSend(Exception):
+    """Only raised by the final guard before launching new or stop."""
+
+
+def reject(root, record, field):
+    record[field] = "rejected_before_send"
+    record.setdefault("rejections", []).append(
+        dict(at=time.time(), operation=record["id"], field=field)
+    )
+    save(root, record)
+    return record[field]
+
+
 def listing(cli, root):
     result = isolated(cli, root, "sessions")
     status = classify("sessions", result).status
     rows = []
     if status == "reported_nonempty":
         for line in result.stdout.splitlines():
-            name, rest = line[1:].split("] ", 1)
-            rows.append((name, rest.split(" | ", 1)[0]))
+            rows.append(Session(*SESSION.fullmatch(line).groups()))
     return status, rows
 
 
@@ -61,7 +82,11 @@ def candidate(config, name, gpu=None):
     entry = data[name]
     if not isinstance(entry, dict) or entry.get("name") != name:
         return None
-    if gpu and (entry.get("accelerator") != gpu or entry.get("variant") != "GPU"):
+    if gpu and (
+        entry.get("accelerator") != gpu
+        or entry.get("variant") != "GPU"
+        or entry.get("machine_shape") != "STANDARD"
+    ):
         return None
     endpoint = entry.get("endpoint")
     if isinstance(endpoint, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", endpoint):
@@ -82,7 +107,7 @@ def permitted(options, now):
     )
 
 
-def create(root, cli, options, approval=None):
+def create(root, cli, options, approval=None, rejections=None):
     if approval is None and not permitted(options, time.time()):
         return "denied"
     status, rows = listing(cli, root)
@@ -95,7 +120,8 @@ def create(root, cli, options, approval=None):
         return "preflight_failed"
     op = uuid.uuid4().hex
     name = "probe-" + op
-    if any(name in row for row in rows):
+    before = [(row.name, row.endpoint) for row in rows]
+    if any(name in row for row in before):
         return "collision"
     record = dict(
         id=op,
@@ -108,7 +134,8 @@ def create(root, cli, options, approval=None):
         deadline=options.deadline,
         reserve=options.reserve,
         cu=options.cu,
-        before=rows,
+        before=before,
+        rejections=rejections or [],
         observations=[],
         creation="dispatched",
         endpoint=None,
@@ -135,22 +162,27 @@ def create(root, cli, options, approval=None):
             and result.stdout == expected
             and endpoint
             and endpoint != name
-            and all(endpoint not in row for row in rows)
+            and all(endpoint not in row for row in before)
         ):
             record.update(creation="acknowledged", endpoint=endpoint)
         else:
             record["creation"] = "unknown"
+    except RejectedBeforeSend:
+        return reject(root, record, "creation")
     except (TimeoutExpired, OSError):
         record["creation"] = "unknown"
     save(root, record)
     return record["creation"]
 
 
+UNSENT = {"not_sent", "rejected_before_send"}
+
+
 def lost_continuity(record):
     # Replay persisted observations, including those from earlier probe versions.
     seen = False
     for observation in record["observations"]:
-        if observation["stop"] != "not_sent":
+        if observation["stop"] not in UNSENT:
             break
         if (
             observation["listing"] != "reported_nonempty"
@@ -176,16 +208,18 @@ def recover(root, cli, record, request_stop, approval=None):
         last_listing=status,
         candidate=witness,
         observed=time.time(),
-        candidate_matches=sum(ep == witness for _, ep in rows)
+        candidate_matches=sum(row.endpoint == witness for row in rows)
         if witness and status == "reported_nonempty"
         else None,
     )
-    matching = [row for row in rows if endpoint in row or name in row]
+    matching = [row for row in rows if endpoint in row[:2] or name in row[:2]]
+    expected = Session("?", endpoint, record["gpu"], "Standard", "GPU")
+    consistent = matching == [expected]
     # Only for operator investigation. Never promote a list difference to ownership.
     unverified = None
     if endpoint is None and status == "reported_nonempty":
         before = {ep for _, ep in record["before"]}
-        unverified = sorted({ep for _, ep in rows} - before)
+        unverified = sorted({row.endpoint for row in rows} - before)
     record["observations"].append(
         dict(
             at=record["observed"],
@@ -198,9 +232,7 @@ def recover(root, cli, record, request_stop, approval=None):
     )
     # A later clean display cannot resolve an earlier identity conflict.
     if endpoint and (
-        witness != endpoint
-        or (matching and matching != [("?", endpoint)])
-        or lost_continuity(record)
+        witness != endpoint or (matching and not consistent) or lost_continuity(record)
     ):
         record["identity_conflict"] = True
     owned = (
@@ -208,15 +240,15 @@ def recover(root, cli, record, request_stop, approval=None):
         and not record.get("identity_conflict")
         and endpoint is not None
         and endpoint == witness
-        and matching == [("?", endpoint)]
-        and record["stop"] == "not_sent"
+        and consistent
+        and record["stop"] in UNSENT
     )
     save(root, record)
     if not owned:
         return "manual_review"
     if not request_stop:
         return "matched"
-    if approval and not approval.confirm_stop(record):
+    if approval and (not approval.confirm_stop(record) or not fresh_approval(record, approval)):
         return "manual_review"
     record["stop"] = "dispatched"
     record["stop_started"] = time.time()
@@ -228,10 +260,17 @@ def recover(root, cli, record, request_stop, approval=None):
         expected = f"[colab] Stopping session '{endpoint}'...\n[colab] Session terminated.\n"
         ok = result.returncode == 0 and not result.stderr and result.stdout == expected
         record["stop"] = "acknowledged" if ok else "unknown"
+    except RejectedBeforeSend:
+        return reject(root, record, "stop")
     except (TimeoutExpired, OSError):
         record["stop"] = "unknown"
     save(root, record)
     return "manual_review"
+
+
+def fresh_approval(record, approval):
+    history = record.get("rejections", [])
+    return not history or approval.data["checked_at"] > history[-1]["at"]
 
 
 def run(options):
@@ -264,7 +303,15 @@ def transact(root, cli, options, *, supervised=False):
         if options.scope != record["scope"]:
             return "scope_mismatch"
         if options.action == "create":
-            return "blocked"
+            if (
+                not approval
+                or record["creation"] != "rejected_before_send"
+                or not fresh_approval(record, approval)
+            ):
+                return "blocked"
+            if not approval.preflight(cli, root):
+                return "denied"
+            return create(root, cli, options, approval, record["rejections"])
         if approval and not cli.check_identity():
             return "denied"
         return recover(root, cli, record, options.action == "stop", approval)

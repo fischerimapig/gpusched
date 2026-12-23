@@ -52,6 +52,7 @@ class MockCLI:
                 "name": name,
                 "endpoint": endpoint,
                 "accelerator": "T4",
+                "machine_shape": "STANDARD",
                 "variant": "GPU",
             }
             config.write_text(json.dumps(local))

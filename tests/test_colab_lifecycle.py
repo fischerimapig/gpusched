@@ -129,7 +129,13 @@ def test_uncertain_ownership(tmp_path, monkeypatch, fault):
         monkeypatch.setattr(
             lab,
             "listing",
-            lambda *_: ("reported_nonempty", [("?", endpoint), (op["name"], "other")]),
+            lambda *_: (
+                "reported_nonempty",
+                [
+                    lab.Session("?", endpoint, "T4", "Standard", "GPU"),
+                    lab.Session(op["name"], "other", "T4", "Standard", "GPU"),
+                ],
+            ),
         )
     if fault == "timeout":
 
