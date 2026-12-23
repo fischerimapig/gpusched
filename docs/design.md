@@ -10,6 +10,8 @@
 
 [Colab セッションの作成・照合・個別停止（模擬検証）](colab_lifecycle.md)
 
+[Compute Engine の初回 GPU 試験に向けた読み取り調査](gcp_gpu_readiness.md)
+
 ## 実行単位と依存方向
 
 初版は単一ユーザー、単一ホスト、単一書き込みデーモン、1実行枠を対象とする。Client と Runner が内部パッケージのうち Protocol だけに依存する構成を守る。実行環境は信頼するユーザーのローカル Python であり、セキュリティ上の隔離は提供しない。
