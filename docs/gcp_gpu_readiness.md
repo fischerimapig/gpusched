@@ -1,13 +1,13 @@
 # Compute Engine の初回 GPU 試験に向けた読み取り調査
 
-[Issue #8 の調査条件](https://github.com/fischerimapig/gpusched/issues/8#issuecomment-7997116285) に基づく 2026-12-23 UTC の観測。**判定は「情報不足で保留」**。有料移行済みでクレジット残額があることは利用者確認済み。試行日に対象費目を賄えるか、作成と回収の権限があるかは確認できていない。VM、ディスク、予約を作成せず、設定も変更していない。
+[Issue #8 の調査条件](https://github.com/fischerimapig/gpusched/issues/8#issuecomment-7997116285) に基づく 2026-12-23 UTC の観測。**判定は「情報不足で保留」**。VM・ディスクの作成と削除を含むプロジェクト権限15項目を確認した。クレジットの適用範囲と自己負担の許容額が未確定。初回は読み取りのみで、追加調査では利用者の明示許可を受けて Cloud Resource Manager API だけを有効化した。IAM・請求設定の変更、割り当て申請、VM・ディスク・予約の作成は行っていない。
 
 ## 判断表
 
 | 判定項目 | 調査結果 | 有人試験を計画する前に確認すること |
 | --- | --- | --- |
-| 請求と期限 | プロジェクトに請求先が紐付き、有効で開設中。契約種別は利用者に別途確認した。 | クレジットの種類、対象 SKU、利用可能残高、失効日と試行日を非公開で照合。対象外・超過・失効分の自己負担を許容するか決める。 |
-| API と権限 | Compute Engine API 有効。読み取り可能。Resource Manager の権限照会は SERVICE_DISABLED で中止。 | 管理者と実行主体・対象サブネット・イメージごとに作成、監視、削除権限を確認する。 |
+| 請求と期限 | 請求先は紐付け済みで有効。有料移行済みであること、クレジット残額と有効期限を非公開で確認した。 | 利用者が対象サービス・SKU を確認する。試行日と期限、最新残額を照合し、対象外・超過・失効分の自己負担の可否を決める。 |
+| API と権限 | Compute Engine API と Cloud Resource Manager API は有効。現在の認証主体で、下記のプロジェクト権限15項目と両地域の候補サブネットの利用権限を確認した。 | 採用イメージの利用権限、外部 IP の組織制約、サービスアカウントを付ける場合の権限を確認する。 |
 | GPU とゾーン | **東京 asia-northeast1-b、g2-standard-4、標準 L4 × 1 の Spot 1台**が第一候補。必要な枠は照会時点で充足。実在庫は未確認。 | 実行直前に再照会。リージョン変更と中断リスクを許容できること。 |
 | 費用と回収 | 東京15分の参考総額は Spot 約 0.131 USD、Standard 約 0.230 USD。クレジット適用前。 | 作業10分と起動・回収5分、削除遅延、通信を含む上限と監視・手動回収担当を決める。 |
 
@@ -15,7 +15,7 @@
 
 [Free Trial と有料移行](https://docs.cloud.google.com/free/docs/free-cloud-features) を区別する。無料トライアル中は GPU を追加できない。有料移行後はこの制限が外れ、Welcome クレジットなら残額を当初の登録から90日以内に対象サービスへ適用できる。移行で期限が延びるわけではない。GPU は恒常的な Free Tier の対象外。残っているクレジットを Welcome と決めつけない。
 
-[Cloud Billing のクレジット画面](https://docs.cloud.google.com/billing/docs/how-to/resolve-issues) で紐付く請求先を選び、種類・状態・利用範囲・残高・終了日を確認する。G2 の Spot と通常料金、ゾーン PD、外部 IPv4、データ転送を個別に照合する。現時点ではすべて適用未確認。試行が期限内かは判断できない。請求先の [open](https://docs.cloud.google.com/billing/docs/reference/rest/v1/billingAccounts) と billingEnabled だけでは判別できない。対象外・失効後・残額を超える分は支払い手段への請求を見込む。
+[Cloud Billing のクレジット画面](https://docs.cloud.google.com/billing/docs/how-to/resolve-issues) で紐付く請求先を選び、種類・状態・利用範囲・残高・終了日を確認する。G2 の Spot と通常料金、ゾーン PD、外部 IPv4、データ転送を個別に照合する。導入済みの gcloud billing では個別クレジットの範囲を取得できなかった。対象費目は利用者の確認待ちで、見積もりからクレジットを差し引かない。請求先の [open](https://docs.cloud.google.com/billing/docs/reference/rest/v1/billingAccounts) と billingEnabled だけでは判別できない。対象外・失効後・残額を超える分は支払い手段への請求を見込む。
 
 ## 枠と確保見込み
 
@@ -27,7 +27,7 @@
 | 通常 L4 | 各候補で1枚 | 両地域で NVIDIA_L4_GPUS の残枠あり。通常枠 `GPU_FAMILY:NVIDIA_L4` のディメンションは Console での再確認が必要 |
 | Spot 専用 L4 | 1枚 | 両地域で PREEMPTIBLE_NVIDIA_L4_GPUS が明示され、残枠あり |
 | CPU・VM | 4 vCPU、16 GiB、1台 | 両地域の INSTANCES は充足。G2 は CPU 枠の別途確保不要。PREEMPTIBLE_CPUS だけで不可と判定しない |
-| PD と IP | pd-balanced 30 GiB、外部 IPv4 1個 | 両地域の SSD_TOTAL_GB と IN_USE_ADDRESSES は充足。既存サブネットは参照可能。利用権限や外部 IP の組織制約は未確認 |
+| PD と IP | pd-balanced 30 GiB、外部 IPv4 1個 | 両地域の SSD_TOTAL_GB と IN_USE_ADDRESSES は充足。両地域で照会したサブネットの利用・外部 IP 使用権限あり。組織制約は未確認 |
 
 [Spot の割り当て規則](https://docs.cloud.google.com/compute/docs/instances/spot) では、専用枠が未申請・未付与の地域では通常枠を使う場合がある。専用枠の適用後は枯渇しても通常枠に切り替わらない。コミット用・仮想ワークステーション用を合算しない。Cloud Quotas API の有効化は行わず、Console の「IAM と管理 → 割り当てとシステム上限」で Compute Engine API、対象リージョン、GPU ファミリー NVIDIA_L4 を照合する。
 
@@ -117,7 +117,34 @@ gcloud version
 )
 ```
 
-価格履歴の interval と listPrice を確認し、USD の units + nanos / 10⁹ を使う。表示がない価格・見込み・枠は未確認とする。権限は管理者と [testIamPermissions](https://docs.cloud.google.com/resource-manager/reference/rest/v1/projects/testIamPermissions) または Console で調べる。今回の照会失敗は権限がないことを意味しない。少なくとも instances の作成・取得・一覧・停止・削除、disks の作成・取得・一覧・削除、サブネット使用と外部 IP、イメージ利用、ゾーン操作の参照を確認する。サービスアカウントを付ける場合は actAs も必要。参照成功だけで変更権限は証明できない。
+価格履歴の interval と listPrice を確認し、USD の units + nanos / 10⁹ を使う。表示がない価格・見込み・枠は未確認とする。
+
+## 追加調査で確認した権限
+
+初回のプロジェクト権限照会は SERVICE_DISABLED で中止した。追加調査では対象を照合して Cloud Resource Manager API を有効化し、反映後に SDK から [projects.testIamPermissions](https://docs.cloud.google.com/resource-manager/reference/rest/v1/projects/testIamPermissions) を実行した。現在の認証主体に対して照会した15項目すべてが応答に含まれた。
+
+| 対象 | 確認済みの権限（接頭辞に各操作名を連結） |
+| --- | --- |
+| `compute.instances.` | `create`、`get`、`list`、`delete`、`stop`、`setMetadata`、`setLabels` |
+| `compute.disks.` | `create`、`get`、`list`、`delete`、`use` |
+| `compute.subnetworks.` | `use`、`useExternalIp` |
+| `compute.zoneOperations.` | `get` |
+
+再確認する場合は、既に API が有効な環境で上記リンクの API Explorer を開く。対象プロジェクトを resource に指定し、表の完全な権限名を permissions 配列に入れ、返った集合と照合する。実行主体が CLI と同じか確認する。照会失敗と、成功応答に含まれない権限を区別する。
+
+[個別リソースの権限照会](https://docs.cloud.google.com/compute/docs/access/managing-access-to-resources) では、東京とアイオワで既存サブネットを各1件調べ、`compute.subnetworks.get`、`use`、`useExternalIp` を確認した。別のサブネットを使う場合は再照会する。
+
+```bash
+(
+  set -eu
+  : "${PROJECT_ID:?}" "${REGION:?}" "${SUBNET:?}"
+  gcloud compute networks subnets test-iam-permissions "$SUBNET" \
+    --project="$PROJECT_ID" --region="$REGION" \
+    --permissions=compute.subnetworks.get,compute.subnetworks.use,compute.subnetworks.useExternalIp
+)
+```
+
+公開 Debian 12 イメージは READY と確認できたが、個別照会では `compute.images.get` と `compute.images.useReadOnly` が応答に含まれなかった。採用イメージの利用可否は未確定。サービスアカウントを付ける場合はそのアカウントに対する `iam.serviceAccounts.actAs` も別途確認する。プロジェクト権限の確認だけでは、組織ポリシーや対象固有の条件を含めた実際の作成・回収の成功は保証できない。
 
 ## 次回の回収計画（未承認・未実施）
 
