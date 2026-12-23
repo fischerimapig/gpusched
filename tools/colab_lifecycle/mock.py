@@ -48,7 +48,13 @@ class MockCLI:
             self.server.write_text(json.dumps(endpoints))
             if self.fault == "lost-before-save":
                 raise TimeoutExpired(args, 1)
-            local[name] = {"name": name, "endpoint": endpoint}
+            local[name] = {
+                "name": name,
+                "endpoint": endpoint,
+                "accelerator": "T4",
+                "machine_shape": "STANDARD",
+                "variant": "GPU",
+            }
             config.write_text(json.dumps(local))
             if self.fault == "lost-after-save":
                 raise TimeoutExpired(args, 1)
